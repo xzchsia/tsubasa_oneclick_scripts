@@ -7,58 +7,59 @@ Tsubasa + Yamabiko 一键安装脚本
 
 适用环境
 --------
-服务端：Oracle Cloud Ubuntu 24.04，x86_64，具有公网 IPv4。
+服务端：Oracle Cloud Ubuntu 24.04，x86_64，具有公网 IPv4。   
 客户端：Windows 10/11 x64，PowerShell 5.1 或更新版本。
 
 文件
 ----
-install-tsubasa-server.sh
+`install-tsubasa-server.sh`   
     在 Ubuntu 服务端运行。交互输入公网 IPv4、密码选项和 UDP 端口。
     自动下载 tsubasa 最新正式版、安装 tsubasa-tun、创建 systemd 服务、
     启动服务，并调用 -link 单独生成客户端导入链接。
 
-install-yamabiko.ps1
+`install-yamabiko.ps1`   
     在 Windows 运行。交互粘贴服务端链接，下载 yamabiko 最新正式版，
     生成配置并设置 SOCKS5 监听地址 127.0.0.1:1080，随后启动客户端。
 
 Ubuntu 服务端使用
 -----------------
-1. 将 install-tsubasa-server.sh 上传到 Ubuntu。
+1. 将 `install-tsubasa-server.sh` 上传到 Ubuntu。
 2. 执行：
-       chmod +x install-tsubasa-server.sh
-       sudo ./install-tsubasa-server.sh
+       `chmod +x install-tsubasa-server.sh`  
+
+       `sudo ./install-tsubasa-server.sh` 
 3. 按提示输入公网 IPv4，选择自动生成密码（推荐）或手动输入密码，
    并设置 UDP 端口（默认 15300）。
 4. 保存脚本最后输出的 tsubasa:// 连接链接。它包含连接密码，务必保密。
 5. 在 Oracle Cloud 控制台的 NSG 或 Security List 中添加入站规则：
-       Source CIDR: 0.0.0.0/0
-       Protocol: UDP
-       Destination port: 15300（或你安装时选定的端口）
+       `Source CIDR: 0.0.0.0/0`   
+       `Protocol: UDP`   
+       `Destination port: 15300`（或你安装时选定的端口）   
    如果自定义端口，按实际端口放行。
 6. 检查服务：
-       sudo systemctl status tsubasa-tun
-       sudo journalctl -u tsubasa-tun -f
+       `sudo systemctl status tsubasa-tun`   
+       `sudo journalctl -u tsubasa-tun -f`   
 7. 升级已安装的服务端（检测 GitHub 最新正式版；仅在发现更高版本时询问确认）：
-       sudo ./install-tsubasa-server.sh --upgrade
+       `sudo ./install-tsubasa-server.sh --upgrade`   
    升级只替换服务端二进制并重启原本正在运行的服务；现有密码、监听端口和 systemd 配置会保留。
 
 Windows 客户端使用
 -----------------
-1. 将 install-yamabiko.ps1 放到你希望安装的文件夹中。
+1. 将 `install-yamabiko.ps1` 放到你希望安装的文件夹中。
 2. 打开 PowerShell，进入脚本所在目录。程序、配置文件和下载压缩包都会放在该目录（程序解压到 app 子目录）。
-3. 如果系统阻止本地脚本，可仅对当前进程放宽执行策略：
-       Set-ExecutionPolicy -Scope Process Bypass
+3. 如果系统阻止本地脚本，可仅对当前进程放宽执行策略：   
+       `Set-ExecutionPolicy -Scope Process Bypass`    
 4. 执行：
-       .\install-yamabiko.ps1
+       `.\install-yamabiko.ps1`    
    如果当前网络无法直接访问 GitHub，可加 `-UseProxy` 通过 gh-proxy.com 获取 Release 信息和客户端：
-       .\install-yamabiko.ps1 -UseProxy
+       `.\install-yamabiko.ps1 -UseProxy`    
    需要强制重新下载最新版时可同时使用 `-Force`：
-       .\install-yamabiko.ps1 -Force -UseProxy
+       `.\install-yamabiko.ps1 -Force -UseProxy`   
 5. 粘贴服务端输出的完整 tsubasa:// 链接，按提示确认本地端口。
 6. 脚本启动后，保持窗口运行。SOCKS5 地址为：
-       127.0.0.1:1080
+       `127.0.0.1:1080`   
 7. 测试（另开 PowerShell）：
-       curl.exe --proxy socks5h://127.0.0.1:1080 https://api.ipify.org
+       `curl.exe --proxy socks5h://127.0.0.1:1080 https://api.ipify.org`   
 
 重要说明
 --------
@@ -79,8 +80,9 @@ Windows 客户端使用
 Windows 脚本兼容性说明：
 - install-yamabiko.ps1 已调整为兼容 Windows PowerShell 5.1，脚本采用 UTF-8 BOM 编码。
 - 安装目录为脚本所在目录；例如脚本位于 Downloads\tsubasa_oneclick_scripts，则程序和配置也放在该目录（程序解压到 app 子目录）。
-- 在该目录打开 PowerShell 后执行：
-  Set-ExecutionPolicy -Scope Process Bypass
-  .\install-yamabiko.ps1
-  # GitHub 访问受限时使用代理
-  .\install-yamabiko.ps1 -UseProxy
+- 在该目录打开 PowerShell 后执行：   
+  `Set-ExecutionPolicy -Scope Process Bypass`   
+  `.\install-yamabiko.ps1`    
+
+  # GitHub 访问受限时使用代理   
+  `.\install-yamabiko.ps1 -UseProxy`   
