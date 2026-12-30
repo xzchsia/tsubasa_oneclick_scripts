@@ -39,6 +39,7 @@ UPGRADE_ONLY=0
 case "${1:-}" in
   "")
     [[ $# -eq 0 ]] || die "用法：sudo bash $0 [--upgrade]"
+    UPGRADE_ONLY=2
     ;;
   --upgrade)
     [[ $# -eq 1 ]] || die "用法：sudo bash $0 [--upgrade]"
@@ -46,7 +47,7 @@ case "${1:-}" in
     ;;
   -h|--help)
     echo "用法：sudo bash $0 [--upgrade]"
-    echo "  不加参数：安装或重新配置服务端"
+    echo "  不加参数：显示菜单，选择安装、升级或退出"
     echo "  --upgrade：检查 GitHub 最新正式版，有新版本时升级内核并保留现有配置"
     exit 0
     ;;
@@ -111,6 +112,29 @@ read_binary_version() {
     die "无法读取已安装版本（$binary -version）；未修改现有服务。"
   printf '%s\n' "$version"
 }
+
+if [[ "$UPGRADE_ONLY" -eq 2 ]]; then
+  echo "=========================================="
+  echo "       Tsubasa Ubuntu 服务端管理"
+  echo "=========================================="
+  echo "  1) 安装 / 重新配置服务端"
+  echo "  2) 检查并升级服务端"
+  echo "  0) 退出"
+  echo
+
+  while true; do
+    if ! read -r -p "请选择 [1/2/0]：" MENU_CHOICE; then
+      log "未收到选择，退出脚本。"
+      exit 0
+    fi
+    case "$MENU_CHOICE" in
+      1) UPGRADE_ONLY=0; break ;;
+      2) UPGRADE_ONLY=1; break ;;
+      0) log "已退出。"; exit 0 ;;
+      *) warn "无效选项，请输入 1、2 或 0。" ;;
+    esac
+  done
+fi
 
 [[ $EUID -eq 0 ]] || die "请使用 sudo 运行：sudo bash $0"
 [[ -r /etc/os-release ]] || die "无法识别操作系统。"
