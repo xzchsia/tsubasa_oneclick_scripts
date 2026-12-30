@@ -47,6 +47,10 @@ Windows 客户端使用
        Set-ExecutionPolicy -Scope Process Bypass
 4. 执行：
        .\install-yamabiko.ps1
+   如果当前网络无法直接访问 GitHub，可加 `-UseProxy` 通过 gh-proxy.com 获取 Release 信息和客户端：
+       .\install-yamabiko.ps1 -UseProxy
+   需要强制重新下载最新版时可同时使用 `-Force`：
+       .\install-yamabiko.ps1 -Force -UseProxy
 5. 粘贴服务端输出的完整 tsubasa:// 链接，按提示确认本地端口。
 6. 脚本启动后，保持窗口运行。SOCKS5 地址为：
        127.0.0.1:1080
@@ -75,3 +79,5 @@ Windows 脚本兼容性说明：
 - 在该目录打开 PowerShell 后执行：
   Set-ExecutionPolicy -Scope Process Bypass
   .\install-yamabiko.ps1
+  # GitHub 访问受限时使用代理
+  .\install-yamabiko.ps1 -UseProxy

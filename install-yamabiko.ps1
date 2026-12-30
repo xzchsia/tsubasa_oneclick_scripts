@@ -7,13 +7,16 @@ All downloaded files and configuration are stored beside this script.
 
 param(
     # 强制重新下载最新版客户端。不加此参数时，本地已有客户端就直接复用。
-    [switch]$Force
+    [switch]$Force,
+    # 通过 gh-proxy.com 代理访问 GitHub。
+    [switch]$UseProxy
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $Repo = "AFK-in-RL/yamabiko"
+$GitHubProxy = "https://gh-proxy.com"
 
 # Windows PowerShell 5.1 does not support assigning an if statement directly.
 # Use the script's own folder; fall back to the current folder when launched interactively.
@@ -72,6 +75,10 @@ try {
     else {
         Write-Host "`n本地未找到客户端，正在查询 GitHub 最新正式版..." -ForegroundColor Yellow
         $releaseUri = "https://api.github.com/repos/$Repo/releases/latest"
+        if ($UseProxy) {
+            $releaseUri = "$GitHubProxy/$releaseUri"
+            Write-Host "已启用 GitHub 下载代理：$GitHubProxy" -ForegroundColor Gray
+        }
         $release = Invoke-RestMethod -Uri $releaseUri -Method Get
 
         if (-not $release -or -not $release.assets) {
@@ -94,7 +101,11 @@ try {
         }
 
         Write-Host "正在下载：$($asset.name)" -ForegroundColor Yellow
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $ZipPath -UseBasicParsing
+        $downloadUri = $asset.browser_download_url
+        if ($UseProxy) {
+            $downloadUri = "$GitHubProxy/$downloadUri"
+        }
+        Invoke-WebRequest -Uri $downloadUri -OutFile $ZipPath -UseBasicParsing
 
         if (Test-Path $ExtractDir) {
             Remove-Item $ExtractDir -Recurse -Force
