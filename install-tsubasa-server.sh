@@ -9,11 +9,19 @@ SERVICE_NAME="tsubasa-tun"
 INSTALL_DIR="/usr/local/bin"
 ETC_DIR="/etc/tsubasa"
 ENV_FILE="${ETC_DIR}/tun.env"
+VERSION_FILE="${ETC_DIR}/version"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 PORT="15300"
 TUN_ADDR="10.9.0.1/24"
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+STAGED_BIN=""
+VERSION_STAGE=""
+cleanup() {
+  [[ -z "$STAGED_BIN" ]] || rm -f -- "$STAGED_BIN"
+  [[ -z "$VERSION_STAGE" ]] || rm -f -- "$VERSION_STAGE"
+  rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT
 
 log()  { printf '\n[INFO] %s\n' "$*"; }
 warn() { printf '\n[WARN] %s\n' "$*" >&2; }
@@ -22,16 +30,166 @@ die()  { printf '\n[ERROR] %s\n' "$*" >&2; exit 1; }
 cleanup_on_error() {
   local rc=$?
   if [[ $rc -ne 0 ]]; then
-    warn "安装未完成。可查看日志并重新运行脚本。"
+    warn "操作未完成。可查看日志并重新运行脚本。"
   fi
 }
 trap cleanup_on_error ERR
+
+UPGRADE_ONLY=0
+case "${1:-}" in
+  "")
+    [[ $# -eq 0 ]] || die "用法：sudo bash $0 [--upgrade]"
+    ;;
+  --upgrade)
+    [[ $# -eq 1 ]] || die "用法：sudo bash $0 [--upgrade]"
+    UPGRADE_ONLY=1
+    ;;
+  -h|--help)
+    echo "用法：sudo bash $0 [--upgrade]"
+    echo "  不加参数：安装或重新配置服务端"
+    echo "  --upgrade：检查 GitHub 最新正式版，有新版本时升级内核并保留现有配置"
+    exit 0
+    ;;
+  *)
+    die "未知参数：$1。用法：sudo bash $0 [--upgrade]"
+    ;;
+esac
+
+fetch_latest_binary() {
+  log "查询 GitHub 最新正式 Release"
+  local api_url="https://api.github.com/repos/${REPO}/releases/latest"
+  curl -fsSL --retry 3 "$api_url" -o "${WORK_DIR}/release.json"
+
+  TAG="$(jq -r '.tag_name // empty' "${WORK_DIR}/release.json")"
+  [[ -n "$TAG" ]] || die "GitHub API 未返回正式 Release。"
+  LATEST_VERSION="${TAG#v}"
+  [[ "$LATEST_VERSION" =~ ^[0-9]+([.][0-9]+)*(-[A-Za-z0-9.+~-]+)?$ ]] ||
+    die "无法识别 Release 版本号：${TAG}"
+
+  ASSET_URL="$(jq -r '
+    .assets[]
+    | select(.name | test("(?i)(linux.*(amd64|x86_64)|(amd64|x86_64).*linux)"))
+    | select(.name | test("(?i)\\.(tar\\.gz|tgz|zip)$"))
+    | .browser_download_url
+  ' "${WORK_DIR}/release.json" | head -n 1)"
+
+  if [[ -z "$ASSET_URL" ]]; then
+    echo "本次 Release 的附件列表：" >&2
+    jq -r '.assets[].name' "${WORK_DIR}/release.json" >&2
+    die "没有自动识别到 Linux x86_64 压缩包。请把附件列表发给维护者核对。"
+  fi
+
+  ASSET_NAME="$(basename "$ASSET_URL" | sed 's/[?#].*$//')"
+  log "下载 ${TAG}：${ASSET_NAME}"
+  curl -fL --retry 3 "$ASSET_URL" -o "${WORK_DIR}/${ASSET_NAME}"
+
+  mkdir -p "${WORK_DIR}/unpack"
+  case "$ASSET_NAME" in
+    *.zip) unzip -q "${WORK_DIR}/${ASSET_NAME}" -d "${WORK_DIR}/unpack" ;;
+    *.tar.gz|*.tgz) tar -xzf "${WORK_DIR}/${ASSET_NAME}" -C "${WORK_DIR}/unpack" ;;
+    *) die "不支持的压缩包格式：${ASSET_NAME}" ;;
+  esac
+
+  BIN="$(find "${WORK_DIR}/unpack" -type f -name 'tsubasa-tun' -print -quit)"
+  [[ -n "$BIN" ]] || die "压缩包内未找到 tsubasa-tun。"
+}
+
+read_binary_version() {
+  local binary="$1"
+  local output=""
+  local version=""
+
+  if output="$("$binary" -version 2>&1)"; then
+    version="$(printf '%s\n' "$output" | awk 'NR == 1 { print $2 }')"
+  fi
+
+  if [[ ! "$version" =~ ^[0-9]+([.][0-9]+)*(-[A-Za-z0-9.+~-]+)?$ ]] && [[ -s "$VERSION_FILE" ]]; then
+    version="$(<"$VERSION_FILE")"
+  fi
+
+  [[ "$version" =~ ^[0-9]+([.][0-9]+)*(-[A-Za-z0-9.+~-]+)?$ ]] ||
+    die "无法读取已安装版本（$binary -version）；未修改现有服务。"
+  printf '%s\n' "$version"
+}
 
 [[ $EUID -eq 0 ]] || die "请使用 sudo 运行：sudo bash $0"
 [[ -r /etc/os-release ]] || die "无法识别操作系统。"
 . /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || warn "当前系统不是 Ubuntu，脚本仍会尝试继续。"
 [[ "$(uname -m)" == "x86_64" ]] || die "此脚本目前只支持 x86_64。"
+
+if [[ "$UPGRADE_ONLY" -eq 1 ]]; then
+  [[ -x "${INSTALL_DIR}/tsubasa-tun" ]] || die "没有找到已安装的 ${INSTALL_DIR}/tsubasa-tun。"
+  [[ -f "$ENV_FILE" && -f "$UNIT_FILE" ]] || die "没有找到现有服务配置；请先运行安装模式。"
+  for cmd in curl jq tar unzip dpkg systemctl install; do
+    command -v "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd；请先安装该依赖后重试。"
+  done
+
+  echo "=========================================="
+  echo "       Tsubasa Ubuntu 服务端升级"
+  echo "=========================================="
+  fetch_latest_binary
+
+  CURRENT_VERSION="$(read_binary_version "${INSTALL_DIR}/tsubasa-tun")"
+  log "当前版本：${CURRENT_VERSION}；GitHub 最新版本：${LATEST_VERSION}"
+  if ! dpkg --compare-versions "$LATEST_VERSION" gt "$CURRENT_VERSION"; then
+    log "当前版本已是最新版本或高于 GitHub 最新版，无需升级。"
+    exit 0
+  fi
+
+  read -r -p "发现新版本 ${LATEST_VERSION}，是否升级？[y/N] " CONFIRM_UPGRADE
+  case "$CONFIRM_UPGRADE" in
+    y|Y|yes|YES) ;;
+    *) log "已取消升级，未修改现有服务。"; exit 0 ;;
+  esac
+
+  TARGET_BIN="${INSTALL_DIR}/tsubasa-tun"
+  STAGED_BIN="${INSTALL_DIR}/.tsubasa-tun.new.$$"
+  BACKUP_BIN="${WORK_DIR}/tsubasa-tun.previous"
+  install -m 0755 "$BIN" "$STAGED_BIN"
+  STAGED_VERSION="$(read_binary_version "$STAGED_BIN")"
+  [[ "$STAGED_VERSION" == "$LATEST_VERSION" ]] ||
+    die "下载的客户端版本为 ${STAGED_VERSION}，与 Release 版本 ${LATEST_VERSION} 不一致。"
+  cp -p "$TARGET_BIN" "$BACKUP_BIN"
+
+  SERVICE_WAS_ACTIVE=0
+  if systemctl is-active --quiet "$SERVICE_NAME"; then
+    SERVICE_WAS_ACTIVE=1
+    systemctl stop "$SERVICE_NAME"
+  fi
+  if ! mv -f "$STAGED_BIN" "$TARGET_BIN"; then
+    if [[ "$SERVICE_WAS_ACTIVE" -eq 1 ]]; then
+      systemctl start "$SERVICE_NAME" || true
+    fi
+    die "无法替换服务端二进制；现有服务配置未修改。"
+  fi
+
+  if [[ "$SERVICE_WAS_ACTIVE" -eq 1 ]]; then
+    if ! systemctl start "$SERVICE_NAME" || ! systemctl is-active --quiet "$SERVICE_NAME"; then
+      warn "新版本启动失败，正在恢复旧版二进制。"
+      systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+      install -m 0755 "$BACKUP_BIN" "$STAGED_BIN"
+      mv -f "$STAGED_BIN" "$TARGET_BIN"
+      if ! systemctl start "$SERVICE_NAME"; then
+        warn "旧版二进制已恢复，但服务未能启动；请检查 systemctl status ${SERVICE_NAME}。"
+      fi
+      die "升级失败，已尝试回滚到 ${CURRENT_VERSION}。"
+    fi
+  fi
+
+  printf '%s\n' "$LATEST_VERSION" > "${WORK_DIR}/version"
+  VERSION_STAGE="${ETC_DIR}/.version.new.$$"
+  install -m 0644 "${WORK_DIR}/version" "$VERSION_STAGE"
+  mv -f "$VERSION_STAGE" "$VERSION_FILE"
+  VERSION_STAGE=""
+  log "升级完成：${CURRENT_VERSION} -> ${LATEST_VERSION}"
+  if [[ "$SERVICE_WAS_ACTIVE" -eq 1 ]]; then
+    log "服务已重启并保持运行；密码、端口和 systemd 配置均已保留。"
+  else
+    log "原服务处于停止状态，已更新二进制但没有启动服务；配置已保留。"
+  fi
+  exit 0
+fi
 
 command -v python3 >/dev/null 2>&1 || die "缺少 python3，请先安装 python3。"
 
@@ -82,40 +240,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y ca-certificates curl jq tar unzip file python3
 
-log "查询 GitHub 最新正式 Release"
-API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-curl -fsSL --retry 3 "$API_URL" -o "${WORK_DIR}/release.json"
-
-TAG="$(jq -r '.tag_name // empty' "${WORK_DIR}/release.json")"
-[[ -n "$TAG" ]] || die "GitHub API 未返回正式 Release。"
-
-# Select a Linux x86_64 archive. Print candidate names if no match is found.
-ASSET_URL="$(jq -r '
-  .assets[]
-  | select(.name | test("(?i)(linux.*(amd64|x86_64)|(amd64|x86_64).*linux)"))
-  | select(.name | test("(?i)\\.(tar\\.gz|tgz|zip)$"))
-  | .browser_download_url
-' "${WORK_DIR}/release.json" | head -n 1)"
-
-if [[ -z "$ASSET_URL" ]]; then
-  echo "本次 Release 的附件列表：" >&2
-  jq -r '.assets[].name' "${WORK_DIR}/release.json" >&2
-  die "没有自动识别到 Linux x86_64 压缩包。请把附件列表发给维护者核对。"
-fi
-
-ASSET_NAME="$(basename "$ASSET_URL" | sed 's/[?#].*$//')"
-log "下载 ${TAG}：${ASSET_NAME}"
-curl -fL --retry 3 "$ASSET_URL" -o "${WORK_DIR}/${ASSET_NAME}"
-
-mkdir -p "${WORK_DIR}/unpack"
-case "$ASSET_NAME" in
-  *.zip) unzip -q "${WORK_DIR}/${ASSET_NAME}" -d "${WORK_DIR}/unpack" ;;
-  *.tar.gz|*.tgz) tar -xzf "${WORK_DIR}/${ASSET_NAME}" -C "${WORK_DIR}/unpack" ;;
-  *) die "不支持的压缩包格式：${ASSET_NAME}" ;;
-esac
-
-BIN="$(find "${WORK_DIR}/unpack" -type f -name 'tsubasa-tun' -print -quit)"
-[[ -n "$BIN" ]] || die "压缩包内未找到 tsubasa-tun。"
+fetch_latest_binary
 install -m 0755 "$BIN" "${INSTALL_DIR}/tsubasa-tun"
 
 log "写入服务端密码配置"
@@ -123,6 +248,8 @@ install -d -m 0700 "$ETC_DIR"
 umask 077
 printf 'TSUBASA_PASSWORD=%s\n' "$PASSWORD" > "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
+printf '%s\n' "$LATEST_VERSION" > "$VERSION_FILE"
+chmod 0644 "$VERSION_FILE"
 
 log "创建 systemd 服务"
 cat > "$UNIT_FILE" <<EOF
