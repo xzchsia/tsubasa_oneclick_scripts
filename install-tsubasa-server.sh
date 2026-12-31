@@ -10,6 +10,8 @@ INSTALL_DIR="/usr/local/bin"
 ETC_DIR="/etc/tsubasa"
 ENV_FILE="${ETC_DIR}/tun.env"
 VERSION_FILE="${ETC_DIR}/version"
+HOST_FILE="${ETC_DIR}/server-host"
+PORT_FILE="${ETC_DIR}/port"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 PORT="15300"
 TUN_ADDR="10.9.0.1/24"
@@ -80,7 +82,7 @@ parse_arguments() {
     -h|--help)
       [[ $# -eq 1 ]] || die "用法：sudo bash $0"
       echo "用法：sudo bash $0"
-      echo "  不加参数：显示菜单，选择安装、升级、卸载或退出"
+      echo "  不加参数：显示菜单，选择安装、升级、显示客户端链接、卸载或退出"
       exit 0
       ;;
     *)
@@ -278,9 +280,8 @@ upgrade_server() {
   fi
 }
 
-prompt_server_config() {
-  read -r -p "请输入服务器公网 IPv4 或域名（域名需配置 A 记录）：" SERVER_HOST
-  SERVER_HOST="$(python3 - "$SERVER_HOST" <<'PY'
+normalize_server_host() {
+  python3 - "$1" <<'PY'
 import ipaddress
 import re
 import sys
@@ -314,7 +315,22 @@ if len(hostname) > 253 or len(labels) < 2 or any(
 
 print(hostname)
 PY
-)" || die "请输入有效的公网 IPv4 地址或 DNS 域名。"
+}
+
+read_server_host() {
+  local prompt="${1:-请输入服务器公网 IPv4 或域名（域名需配置 A 记录）：}"
+  local input=""
+
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法验证服务器地址。"
+  if ! read -r -p "$prompt" input; then
+    die "未输入服务器地址。"
+  fi
+  SERVER_HOST="$(normalize_server_host "$input")" ||
+    die "请输入有效的公网 IPv4 地址或 DNS 域名。"
+}
+
+prompt_server_config() {
+  read_server_host
 
   echo
   echo "连接密码："
@@ -367,6 +383,10 @@ write_server_configuration() {
   chmod 0600 "$ENV_FILE"
   printf '%s\n' "$LATEST_VERSION" > "$VERSION_FILE"
   chmod 0644 "$VERSION_FILE"
+  printf '%s\n' "$SERVER_HOST" > "$HOST_FILE"
+  chmod 0644 "$HOST_FILE"
+  printf '%s\n' "$PORT" > "$PORT_FILE"
+  chmod 0644 "$PORT_FILE"
 
   log "创建 systemd 服务"
   cat > "$UNIT_FILE" <<EOF
@@ -415,17 +435,24 @@ start_server() {
   fi
 }
 
+generate_connection_link() {
+  local output=""
+  if output="$(TSUBASA_PASSWORD="$PASSWORD" "${INSTALL_DIR}/tsubasa-tun" \
+    -mode server -tun-addr "$TUN_ADDR" -gateway -fec -streams -multi \
+    -listen ":${PORT}" -link "$SERVER_HOST" 2>&1)"; then
+    LINK_RC=0
+  else
+    LINK_RC=$?
+  fi
+
+  LINK_OUTPUT="$output"
+  LINK="$(printf '%s\n' "$LINK_OUTPUT" | grep -oE 'tsubasa://[^[:space:]]+' | tail -n 1 || true)"
+}
+
 show_connection_details() {
   log "生成 Windows 客户端连接链接"
   # -link prints the import link and exits; it is deliberately NOT part of ExecStart.
-  set +e
-  LINK_OUTPUT="$(TSUBASA_PASSWORD="$PASSWORD" "${INSTALL_DIR}/tsubasa-tun" \
-    -mode server -tun-addr "$TUN_ADDR" -gateway -fec -streams -multi \
-    -listen ":${PORT}" -link "$SERVER_HOST" 2>&1)"
-  LINK_RC=$?
-  set -e
-
-  LINK="$(printf '%s\n' "$LINK_OUTPUT" | grep -oE 'tsubasa://[^[:space:]]+' | tail -n 1 || true)"
+  generate_connection_link
   if ! service_is_running; then
     show_service_diagnostics
     die "服务在生成连接链接后未保持运行。"
@@ -460,6 +487,55 @@ show_connection_details() {
   warn "连接链接包含密码，请勿公开分享。"
 }
 
+show_saved_connection_link() {
+  [[ -x "${INSTALL_DIR}/tsubasa-tun" && -f "$ENV_FILE" && -f "$UNIT_FILE" ]] ||
+    die "未检测到已安装的服务配置；请先选择 1 安装后再查看连接链接。"
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法验证已保存的服务器地址。"
+
+  PASSWORD="$(sed -n 's/^TSUBASA_PASSWORD=//p' "$ENV_FILE")"
+  [[ -n "$PASSWORD" ]] || die "已安装配置中没有可用密码；请重新安装或检查 ${ENV_FILE}。"
+
+  if [[ -s "$HOST_FILE" ]]; then
+    SERVER_HOST="$(normalize_server_host "$(<"$HOST_FILE")")" ||
+      die "已保存的服务器地址无效；请检查 ${HOST_FILE}。"
+  else
+    warn "当前安装未保存服务器地址，请输入之前用于连接的公网 IPv4 或域名。"
+    read_server_host "请输入当前服务器公网 IPv4 或域名："
+  fi
+
+  if [[ -s "$PORT_FILE" ]]; then
+    PORT="$(<"$PORT_FILE")"
+  else
+    PORT="$(sed -n 's/.*-listen :\([0-9][0-9]*\).*/\1/p' "$UNIT_FILE" | head -n 1)"
+  fi
+  [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) ||
+    die "无法从已安装配置读取有效的 UDP 端口；请重新安装或检查 ${UNIT_FILE}。"
+
+  generate_connection_link
+  if [[ "$LINK_RC" -ne 0 || -z "$LINK" ]]; then
+    warn "无法从当前配置生成连接链接。"
+    echo "$LINK_OUTPUT"
+    die "请检查密码、服务器地址和客户端版本。"
+  fi
+
+  if [[ ! -s "$HOST_FILE" ]]; then
+    printf '%s\n' "$SERVER_HOST" > "$HOST_FILE"
+    chmod 0644 "$HOST_FILE"
+  fi
+  if [[ ! -s "$PORT_FILE" ]]; then
+    printf '%s\n' "$PORT" > "$PORT_FILE"
+    chmod 0644 "$PORT_FILE"
+  fi
+
+  echo
+  echo "=========================================="
+  echo "Windows 客户端连接链接（请妥善保管）："
+  echo "$LINK"
+  echo "服务器地址：${SERVER_HOST}"
+  echo "UDP 端口：${PORT}"
+  echo "=========================================="
+}
+
 install_server() {
   command -v python3 >/dev/null 2>&1 || die "缺少 python3，请先安装 python3。"
   echo "=========================================="
@@ -485,12 +561,13 @@ main() {
   echo "=========================================="
   echo "  1) 安装 / 重新配置服务端"
   echo "  2) 检查并升级服务端"
+  echo "  7) 显示 Windows 客户端连接链接"
   echo "  9) 卸载服务端及其配置"
   echo "  0) 退出"
   echo
 
   while true; do
-    if ! read -r -p "请选择 [1/2/9/0]：" menu_choice; then
+    if ! read -r -p "请选择 [1/2/7/9/0]：" menu_choice; then
       log "未收到选择，退出脚本。"
       return 0
     fi
@@ -503,6 +580,11 @@ main() {
       9)
         validate_environment
         uninstall_server
+        return 0
+        ;;
+      7)
+        validate_environment
+        show_saved_connection_link
         return 0
         ;;
       1|2)
@@ -518,7 +600,7 @@ main() {
         return 0
         ;;
       *)
-        warn "无效选项，请输入 1、2、9 或 0。"
+        warn "无效选项，请输入 1、2、7、9 或 0。"
         ;;
     esac
   done
