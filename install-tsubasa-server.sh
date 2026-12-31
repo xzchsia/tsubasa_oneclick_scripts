@@ -89,32 +89,6 @@ parse_arguments() {
   esac
 }
 
-select_action() {
-  echo "=========================================="
-  echo "       Tsubasa Ubuntu 服务端管理"
-  echo "=========================================="
-  echo "  1) 安装 / 重新配置服务端"
-  echo "  2) 检查并升级服务端"
-  echo "  9) 卸载服务端及其配置"
-  echo "  0) 退出"
-  echo
-
-  while true; do
-    if ! read -r -p "请选择 [1/2/9/0]：" MENU_CHOICE; then
-      log "未收到选择，退出脚本。"
-      ACTION="exit"
-      return
-    fi
-    case "$MENU_CHOICE" in
-      1) ACTION="install"; return ;;
-      2) ACTION="upgrade"; return ;;
-      9) ACTION="uninstall"; return ;;
-      0) log "已退出。"; ACTION="exit"; return ;;
-      *) warn "无效选项，请输入 1、2、9 或 0。" ;;
-    esac
-  done
-}
-
 uninstall_server() {
   echo
   warn "此操作将停止并禁用服务，删除服务单元、${INSTALL_DIR}/tsubasa-tun 和 ${ETC_DIR}（包含连接密码）。"
@@ -479,23 +453,50 @@ install_server() {
 
 main() {
   parse_arguments "$@"
-  select_action
-  [[ "$ACTION" != "exit" ]] || return 0
+  local menu_choice=""
 
-  validate_environment
-  if [[ "$ACTION" == "uninstall" ]]; then
-    uninstall_server
-    return 0
-  fi
+  echo "=========================================="
+  echo "       Tsubasa Ubuntu 服务端管理"
+  echo "=========================================="
+  echo "  1) 安装 / 重新配置服务端"
+  echo "  2) 检查并升级服务端"
+  echo "  9) 卸载服务端及其配置"
+  echo "  0) 退出"
+  echo
 
-  WORK_DIR="$(mktemp -d)"
-  trap cleanup EXIT
-  trap cleanup_on_error ERR
+  while true; do
+    if ! read -r -p "请选择 [1/2/9/0]：" menu_choice; then
+      log "未收到选择，退出脚本。"
+      return 0
+    fi
 
-  case "$ACTION" in
-    install) install_server ;;
-    upgrade) upgrade_server ;;
-  esac
+    case "$menu_choice" in
+      0)
+        log "已退出。"
+        return 0
+        ;;
+      9)
+        validate_environment
+        uninstall_server
+        return 0
+        ;;
+      1|2)
+        validate_environment
+        WORK_DIR="$(mktemp -d)"
+        trap cleanup EXIT
+        trap cleanup_on_error ERR
+        if [[ "$menu_choice" == "1" ]]; then
+          install_server
+        else
+          upgrade_server
+        fi
+        return 0
+        ;;
+      *)
+        warn "无效选项，请输入 1、2、9 或 0。"
+        ;;
+    esac
+  done
 }
 
 main "$@"
