@@ -13,7 +13,7 @@ Tsubasa + Yamabiko 一键安装脚本
 文件
 ----
 `install-tsubasa-server.sh`   
-    在 Ubuntu 服务端运行。交互输入公网 IPv4、密码选项和 UDP 端口。
+    在 Ubuntu 服务端运行。交互输入公网 IPv4 或域名、密码选项和 UDP 端口。
     自动下载 tsubasa 最新正式版、安装 tsubasa-tun、创建 systemd 服务、
     启动服务，并调用 -link 单独生成客户端导入链接。
 
@@ -28,7 +28,8 @@ Ubuntu 服务端使用
        `chmod +x install-tsubasa-server.sh`  
        `sudo ./install-tsubasa-server.sh` 
 3. 在菜单中选择 `1` 安装、`2` 更新、`9` 卸载或 `0` 退出。首次安装请选择 `1`。
-   选 `1` 后输入公网 IPv4，选择自动生成密码（推荐）或手动输入密码，并设置 UDP 端口（默认 15300）。
+   选 `1` 后输入公网 IPv4 或域名，选择自动生成密码（推荐）或手动输入密码，并设置 UDP 端口（默认 15300）。
+   使用域名时，请先将 DNS 的 A 记录指向服务器公网 IPv4，并确保客户端网络能够解析该域名。
 4. 保存脚本最后输出的 tsubasa:// 连接链接。它包含连接密码，务必保密。   
 5. 在 Oracle Cloud 控制台的 NSG 或 Security List 中添加入站规则：   
        `Source CIDR: 0.0.0.0/0`   

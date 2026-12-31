@@ -279,17 +279,42 @@ upgrade_server() {
 }
 
 prompt_server_config() {
-  read -r -p "请输入服务器公网 IPv4 地址：" PUBLIC_IP
-  python3 - "$PUBLIC_IP" <<'PY'
-import ipaddress, sys
+  read -r -p "请输入服务器公网 IPv4 或域名（域名需配置 A 记录）：" SERVER_HOST
+  SERVER_HOST="$(python3 - "$SERVER_HOST" <<'PY'
+import ipaddress
+import re
+import sys
+
+host = sys.argv[1].strip()
+if host.endswith("."):
+    host = host[:-1]
+
 try:
-    ip = ipaddress.ip_address(sys.argv[1])
-    if ip.version != 4 or ip.is_private or ip.is_loopback or ip.is_unspecified:
-        raise ValueError()
-except Exception:
-    print("请输入有效的公网 IPv4 地址。", file=sys.stderr)
+    address = ipaddress.ip_address(host)
+except ValueError:
+    address = None
+
+if address is not None:
+    if address.version != 4 or address.is_private or address.is_loopback or address.is_unspecified:
+        sys.exit(1)
+    print(address)
+    sys.exit(0)
+
+try:
+    hostname = host.encode("idna").decode("ascii").lower()
+except UnicodeError:
     sys.exit(1)
+
+label_pattern = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+labels = hostname.split(".")
+if len(hostname) > 253 or len(labels) < 2 or any(
+    len(label) > 63 or not label_pattern.fullmatch(label) for label in labels
+):
+    sys.exit(1)
+
+print(hostname)
 PY
+)" || die "请输入有效的公网 IPv4 地址或 DNS 域名。"
 
   echo
   echo "连接密码："
@@ -396,7 +421,7 @@ show_connection_details() {
   set +e
   LINK_OUTPUT="$(TSUBASA_PASSWORD="$PASSWORD" "${INSTALL_DIR}/tsubasa-tun" \
     -mode server -tun-addr "$TUN_ADDR" -gateway -fec -streams -multi \
-    -listen ":${PORT}" -link "$PUBLIC_IP" 2>&1)"
+    -listen ":${PORT}" -link "$SERVER_HOST" 2>&1)"
   LINK_RC=$?
   set -e
 
@@ -418,7 +443,7 @@ show_connection_details() {
     echo "版本：${TAG}"
     echo "服务：running（PID ${SERVICE_MAIN_PID}）"
     echo "UDP 端口：${PORT}"
-    echo "公网 IP：${PUBLIC_IP}"
+    echo "服务器地址：${SERVER_HOST}"
     echo
     echo "Windows 客户端连接链接（请妥善保管）："
     echo "$LINK"
