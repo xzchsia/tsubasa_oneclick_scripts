@@ -13,15 +13,14 @@ VERSION_FILE="${ETC_DIR}/version"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 PORT="15300"
 TUN_ADDR="10.9.0.1/24"
-WORK_DIR="$(mktemp -d)"
+WORK_DIR=""
 STAGED_BIN=""
 VERSION_STAGE=""
 cleanup() {
   [[ -z "$STAGED_BIN" ]] || rm -f -- "$STAGED_BIN"
   [[ -z "$VERSION_STAGE" ]] || rm -f -- "$VERSION_STAGE"
-  rm -rf -- "$WORK_DIR"
+  [[ -z "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
 }
-trap cleanup EXIT
 
 log()  { printf '\n[INFO] %s\n' "$*"; }
 warn() { printf '\n[WARN] %s\n' "$*" >&2; }
@@ -33,28 +32,6 @@ cleanup_on_error() {
     warn "操作未完成。可查看日志并重新运行脚本。"
   fi
 }
-trap cleanup_on_error ERR
-
-UPGRADE_ONLY=0
-case "${1:-}" in
-  "")
-    [[ $# -eq 0 ]] || die "用法：sudo bash $0 [--upgrade]"
-    UPGRADE_ONLY=2
-    ;;
-  --upgrade)
-    [[ $# -eq 1 ]] || die "用法：sudo bash $0 [--upgrade]"
-    UPGRADE_ONLY=1
-    ;;
-  -h|--help)
-    echo "用法：sudo bash $0 [--upgrade]"
-    echo "  不加参数：显示菜单，选择安装、升级或退出"
-    echo "  --upgrade：检查 GitHub 最新正式版，有新版本时升级内核并保留现有配置"
-    exit 0
-    ;;
-  *)
-    die "未知参数：$1。用法：sudo bash $0 [--upgrade]"
-    ;;
-esac
 
 fetch_latest_binary() {
   log "查询 GitHub 最新正式 Release"
@@ -95,6 +72,47 @@ fetch_latest_binary() {
   [[ -n "$BIN" ]] || die "压缩包内未找到 tsubasa-tun。"
 }
 
+parse_arguments() {
+  case "${1:-}" in
+    "")
+      [[ $# -eq 0 ]] || die "用法：sudo bash $0"
+      ;;
+    -h|--help)
+      [[ $# -eq 1 ]] || die "用法：sudo bash $0"
+      echo "用法：sudo bash $0"
+      echo "  不加参数：显示菜单，选择安装、升级或退出"
+      exit 0
+      ;;
+    *)
+      die "未知参数：$1。用法：sudo bash $0"
+      ;;
+  esac
+}
+
+select_action() {
+  echo "=========================================="
+  echo "       Tsubasa Ubuntu 服务端管理"
+  echo "=========================================="
+  echo "  1) 安装 / 重新配置服务端"
+  echo "  2) 检查并升级服务端"
+  echo "  0) 退出"
+  echo
+
+  while true; do
+    if ! read -r -p "请选择 [1/2/0]：" MENU_CHOICE; then
+      log "未收到选择，退出脚本。"
+      ACTION="exit"
+      return
+    fi
+    case "$MENU_CHOICE" in
+      1) ACTION="install"; return ;;
+      2) ACTION="upgrade"; return ;;
+      0) log "已退出。"; ACTION="exit"; return ;;
+      *) warn "无效选项，请输入 1、2 或 0。" ;;
+    esac
+  done
+}
+
 read_binary_version() {
   local binary="$1"
   local output=""
@@ -113,36 +131,15 @@ read_binary_version() {
   printf '%s\n' "$version"
 }
 
-if [[ "$UPGRADE_ONLY" -eq 2 ]]; then
-  echo "=========================================="
-  echo "       Tsubasa Ubuntu 服务端管理"
-  echo "=========================================="
-  echo "  1) 安装 / 重新配置服务端"
-  echo "  2) 检查并升级服务端"
-  echo "  0) 退出"
-  echo
+validate_environment() {
+  [[ $EUID -eq 0 ]] || die "请使用 sudo 运行：sudo bash $0"
+  [[ -r /etc/os-release ]] || die "无法识别操作系统。"
+  . /etc/os-release
+  [[ "${ID:-}" == "ubuntu" ]] || warn "当前系统不是 Ubuntu，脚本仍会尝试继续。"
+  [[ "$(uname -m)" == "x86_64" ]] || die "此脚本目前只支持 x86_64。"
+}
 
-  while true; do
-    if ! read -r -p "请选择 [1/2/0]：" MENU_CHOICE; then
-      log "未收到选择，退出脚本。"
-      exit 0
-    fi
-    case "$MENU_CHOICE" in
-      1) UPGRADE_ONLY=0; break ;;
-      2) UPGRADE_ONLY=1; break ;;
-      0) log "已退出。"; exit 0 ;;
-      *) warn "无效选项，请输入 1、2 或 0。" ;;
-    esac
-  done
-fi
-
-[[ $EUID -eq 0 ]] || die "请使用 sudo 运行：sudo bash $0"
-[[ -r /etc/os-release ]] || die "无法识别操作系统。"
-. /etc/os-release
-[[ "${ID:-}" == "ubuntu" ]] || warn "当前系统不是 Ubuntu，脚本仍会尝试继续。"
-[[ "$(uname -m)" == "x86_64" ]] || die "此脚本目前只支持 x86_64。"
-
-if [[ "$UPGRADE_ONLY" -eq 1 ]]; then
+upgrade_server() {
   [[ -x "${INSTALL_DIR}/tsubasa-tun" ]] || die "没有找到已安装的 ${INSTALL_DIR}/tsubasa-tun。"
   [[ -f "$ENV_FILE" && -f "$UNIT_FILE" ]] || die "没有找到现有服务配置；请先运行安装模式。"
   for cmd in curl jq tar unzip dpkg systemctl install; do
@@ -158,13 +155,13 @@ if [[ "$UPGRADE_ONLY" -eq 1 ]]; then
   log "当前版本：${CURRENT_VERSION}；GitHub 最新版本：${LATEST_VERSION}"
   if ! dpkg --compare-versions "$LATEST_VERSION" gt "$CURRENT_VERSION"; then
     log "当前版本已是最新版本或高于 GitHub 最新版，无需升级。"
-    exit 0
+    return 0
   fi
 
   read -r -p "发现新版本 ${LATEST_VERSION}，是否升级？[y/N] " CONFIRM_UPGRADE
   case "$CONFIRM_UPGRADE" in
     y|Y|yes|YES) ;;
-    *) log "已取消升级，未修改现有服务。"; exit 0 ;;
+    *) log "已取消升级，未修改现有服务。"; return 0 ;;
   esac
 
   TARGET_BIN="${INSTALL_DIR}/tsubasa-tun"
@@ -187,13 +184,16 @@ if [[ "$UPGRADE_ONLY" -eq 1 ]]; then
     fi
     die "无法替换服务端二进制；现有服务配置未修改。"
   fi
+  STAGED_BIN=""
 
   if [[ "$SERVICE_WAS_ACTIVE" -eq 1 ]]; then
     if ! systemctl start "$SERVICE_NAME" || ! systemctl is-active --quiet "$SERVICE_NAME"; then
       warn "新版本启动失败，正在恢复旧版二进制。"
       systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+      STAGED_BIN="${INSTALL_DIR}/.tsubasa-tun.new.$$"
       install -m 0755 "$BACKUP_BIN" "$STAGED_BIN"
       mv -f "$STAGED_BIN" "$TARGET_BIN"
+      STAGED_BIN=""
       if ! systemctl start "$SERVICE_NAME"; then
         warn "旧版二进制已恢复，但服务未能启动；请检查 systemctl status ${SERVICE_NAME}。"
       fi
@@ -212,18 +212,11 @@ if [[ "$UPGRADE_ONLY" -eq 1 ]]; then
   else
     log "原服务处于停止状态，已更新二进制但没有启动服务；配置已保留。"
   fi
-  exit 0
-fi
+}
 
-command -v python3 >/dev/null 2>&1 || die "缺少 python3，请先安装 python3。"
-
-echo "=========================================="
-echo "       Tsubasa Ubuntu 服务端一键安装"
-echo "=========================================="
-echo
-
-read -r -p "请输入服务器公网 IPv4 地址：" PUBLIC_IP
-python3 - "$PUBLIC_IP" <<'PY'
+prompt_server_config() {
+  read -r -p "请输入服务器公网 IPv4 地址：" PUBLIC_IP
+  python3 - "$PUBLIC_IP" <<'PY'
 import ipaddress, sys
 try:
     ip = ipaddress.ip_address(sys.argv[1])
@@ -234,49 +227,55 @@ except Exception:
     sys.exit(1)
 PY
 
-echo
-echo "连接密码："
-echo "  1) 自动生成随机密码（推荐）"
-echo "  2) 手动输入密码（至少 20 位，仅允许字母、数字、_、-）"
-read -r -p "请选择 [1]：" PW_CHOICE
-PW_CHOICE="${PW_CHOICE:-1}"
-if [[ "$PW_CHOICE" == "2" ]]; then
-  read -r -s -p "请输入连接密码：" PASSWORD
   echo
-  [[ "$PASSWORD" =~ ^[A-Za-z0-9_-]{20,}$ ]] || die "密码格式不符合要求。"
-  read -r -s -p "请再次输入密码：" PASSWORD2
-  echo
-  [[ "$PASSWORD" == "$PASSWORD2" ]] || die "两次输入的密码不一致。"
-else
-  PASSWORD="$(openssl rand -hex 32 2>/dev/null || true)"
-  if [[ -z "$PASSWORD" ]]; then
-    PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  echo "连接密码："
+  echo "  1) 自动生成随机密码（推荐）"
+  echo "  2) 手动输入密码（至少 20 位，仅允许字母、数字、_、-）"
+  read -r -p "请选择 [1]：" PW_CHOICE
+  PW_CHOICE="${PW_CHOICE:-1}"
+  if [[ "$PW_CHOICE" == "2" ]]; then
+    read -r -s -p "请输入连接密码：" PASSWORD
+    echo
+    [[ "$PASSWORD" =~ ^[A-Za-z0-9_-]{20,}$ ]] || die "密码格式不符合要求。"
+    read -r -s -p "请再次输入密码：" PASSWORD2
+    echo
+    [[ "$PASSWORD" == "$PASSWORD2" ]] || die "两次输入的密码不一致。"
+  else
+    PASSWORD="$(openssl rand -hex 32 2>/dev/null || true)"
+    if [[ -z "$PASSWORD" ]]; then
+      PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    fi
   fi
-fi
 
-echo
-read -r -p "UDP 监听端口 [15300]：" INPUT_PORT
-PORT="${INPUT_PORT:-15300}"
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "端口必须是 1-65535 之间的整数。"
+  echo
+  read -r -p "UDP 监听端口 [15300]：" INPUT_PORT
+  PORT="${INPUT_PORT:-15300}"
+  [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "端口必须是 1-65535 之间的整数。"
+}
 
-log "安装依赖工具"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y ca-certificates curl jq tar unzip file python3
+install_dependencies() {
+  log "安装依赖工具"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y ca-certificates curl jq tar unzip file python3
+}
 
-fetch_latest_binary
-install -m 0755 "$BIN" "${INSTALL_DIR}/tsubasa-tun"
+install_server_binary() {
+  fetch_latest_binary
+  install -m 0755 "$BIN" "${INSTALL_DIR}/tsubasa-tun"
+}
 
-log "写入服务端密码配置"
-install -d -m 0700 "$ETC_DIR"
-umask 077
-printf 'TSUBASA_PASSWORD=%s\n' "$PASSWORD" > "$ENV_FILE"
-chmod 0600 "$ENV_FILE"
-printf '%s\n' "$LATEST_VERSION" > "$VERSION_FILE"
-chmod 0644 "$VERSION_FILE"
+write_server_configuration() {
+  log "写入服务端密码配置"
+  install -d -m 0700 "$ETC_DIR"
+  umask 077
+  printf 'TSUBASA_PASSWORD=%s\n' "$PASSWORD" > "$ENV_FILE"
+  chmod 0600 "$ENV_FILE"
+  printf '%s\n' "$LATEST_VERSION" > "$VERSION_FILE"
+  chmod 0644 "$VERSION_FILE"
 
-log "创建 systemd 服务"
-cat > "$UNIT_FILE" <<EOF
+  log "创建 systemd 服务"
+  cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=Tsubasa Tunnel Server
 Wants=network-online.target
@@ -294,60 +293,101 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable "$SERVICE_NAME"
+  systemctl daemon-reload
+  systemctl enable "$SERVICE_NAME"
+}
 
-log "配置 Ubuntu UFW（如果已启用）"
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow "${PORT}/udp"
-  log "已在 UFW 中放行 UDP ${PORT}"
-else
-  log "UFW 未启用；未修改本机防火墙。"
-fi
+configure_firewall() {
+  log "配置 Ubuntu UFW（如果已启用）"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "${PORT}/udp"
+    log "已在 UFW 中放行 UDP ${PORT}"
+  else
+    log "UFW 未启用；未修改本机防火墙。"
+  fi
+}
 
-log "启动服务"
-systemctl restart "$SERVICE_NAME"
-sleep 2
-if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-  systemctl status "$SERVICE_NAME" --no-pager || true
-  journalctl -u "$SERVICE_NAME" -n 80 --no-pager || true
-  die "服务启动失败，请根据上方日志排查。"
-fi
+start_server() {
+  log "启动服务"
+  systemctl restart "$SERVICE_NAME"
+  sleep 2
+  if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    systemctl status "$SERVICE_NAME" --no-pager || true
+    journalctl -u "$SERVICE_NAME" -n 80 --no-pager || true
+    die "服务启动失败，请根据上方日志排查。"
+  fi
+}
 
-log "生成 Windows 客户端连接链接"
-# -link prints the import link and exits; it is deliberately NOT part of ExecStart.
-set +e
-LINK_OUTPUT="$(TSUBASA_PASSWORD="$PASSWORD" "${INSTALL_DIR}/tsubasa-tun" \
-  -mode server -tun-addr "$TUN_ADDR" -gateway -fec -streams -multi \
-  -listen ":${PORT}" -link "$PUBLIC_IP" 2>&1)"
-LINK_RC=$?
-set -e
+show_connection_details() {
+  log "生成 Windows 客户端连接链接"
+  # -link prints the import link and exits; it is deliberately NOT part of ExecStart.
+  set +e
+  LINK_OUTPUT="$(TSUBASA_PASSWORD="$PASSWORD" "${INSTALL_DIR}/tsubasa-tun" \
+    -mode server -tun-addr "$TUN_ADDR" -gateway -fec -streams -multi \
+    -listen ":${PORT}" -link "$PUBLIC_IP" 2>&1)"
+  LINK_RC=$?
+  set -e
 
-LINK="$(printf '%s\n' "$LINK_OUTPUT" | grep -oE 'tsubasa://[^[:space:]]+' | tail -n 1 || true)"
-if [[ $LINK_RC -ne 0 || -z "$LINK" ]]; then
-  warn "服务已启动，但未能从 -link 输出中自动提取连接链接。"
-  echo "$LINK_OUTPUT"
-  warn "请核对当前版本的 -link 输出格式；不要把密码公开发送。"
-else
+  LINK="$(printf '%s\n' "$LINK_OUTPUT" | grep -oE 'tsubasa://[^[:space:]]+' | tail -n 1 || true)"
+  if [[ $LINK_RC -ne 0 || -z "$LINK" ]]; then
+    warn "服务已启动，但未能从 -link 输出中自动提取连接链接。"
+    echo "$LINK_OUTPUT"
+    warn "请核对当前版本的 -link 输出格式；不要把密码公开发送。"
+  else
+    echo
+    echo "=========================================="
+    echo "             安装完成"
+    echo "=========================================="
+    echo "版本：${TAG}"
+    echo "服务：$(systemctl is-active "$SERVICE_NAME")"
+    echo "UDP 端口：${PORT}"
+    echo "公网 IP：${PUBLIC_IP}"
+    echo
+    echo "Windows 客户端连接链接（请妥善保管）："
+    echo "$LINK"
+    echo
+    echo "服务状态： sudo systemctl status ${SERVICE_NAME}"
+    echo "查看日志： sudo journalctl -u ${SERVICE_NAME} -f"
+    echo "重启服务： sudo systemctl restart ${SERVICE_NAME}"
+    echo "=========================================="
+  fi
+
   echo
-  echo "=========================================="
-  echo "             安装完成"
-  echo "=========================================="
-  echo "版本：${TAG}"
-  echo "服务：$(systemctl is-active "$SERVICE_NAME")"
-  echo "UDP 端口：${PORT}"
-  echo "公网 IP：${PUBLIC_IP}"
-  echo
-  echo "Windows 客户端连接链接（请妥善保管）："
-  echo "$LINK"
-  echo
-  echo "服务状态： sudo systemctl status ${SERVICE_NAME}"
-  echo "查看日志： sudo journalctl -u ${SERVICE_NAME} -f"
-  echo "重启服务： sudo systemctl restart ${SERVICE_NAME}"
-  echo "=========================================="
-fi
+  warn "还需要在 Oracle Cloud NSG / Security List 入站规则中放行 UDP ${PORT}。"
+  warn "不要开放 TCP 1080；Windows SOCKS5 仅监听本机 127.0.0.1。"
+  warn "连接链接包含密码，请勿公开分享。"
+}
 
-echo
-warn "还需要在 Oracle Cloud NSG / Security List 入站规则中放行 UDP ${PORT}。"
-warn "不要开放 TCP 1080；Windows SOCKS5 仅监听本机 127.0.0.1。"
-warn "连接链接包含密码，请勿公开分享。"
+install_server() {
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，请先安装 python3。"
+  echo "=========================================="
+  echo "       Tsubasa Ubuntu 服务端一键安装"
+  echo "=========================================="
+  echo
+
+  prompt_server_config
+  install_dependencies
+  install_server_binary
+  write_server_configuration
+  configure_firewall
+  start_server
+  show_connection_details
+}
+
+main() {
+  parse_arguments "$@"
+  select_action
+  [[ "$ACTION" != "exit" ]] || return 0
+
+  WORK_DIR="$(mktemp -d)"
+  trap cleanup EXIT
+  trap cleanup_on_error ERR
+
+  validate_environment
+  case "$ACTION" in
+    install) install_server ;;
+    upgrade) upgrade_server ;;
+  esac
+}
+
+main "$@"
