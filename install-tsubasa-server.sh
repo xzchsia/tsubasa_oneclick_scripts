@@ -80,7 +80,7 @@ parse_arguments() {
     -h|--help)
       [[ $# -eq 1 ]] || die "用法：sudo bash $0"
       echo "用法：sudo bash $0"
-      echo "  不加参数：显示菜单，选择安装、升级或退出"
+      echo "  不加参数：显示菜单，选择安装、升级、卸载或退出"
       exit 0
       ;;
     *)
@@ -95,11 +95,12 @@ select_action() {
   echo "=========================================="
   echo "  1) 安装 / 重新配置服务端"
   echo "  2) 检查并升级服务端"
+  echo "  9) 卸载服务端及其配置"
   echo "  0) 退出"
   echo
 
   while true; do
-    if ! read -r -p "请选择 [1/2/0]：" MENU_CHOICE; then
+    if ! read -r -p "请选择 [1/2/9/0]：" MENU_CHOICE; then
       log "未收到选择，退出脚本。"
       ACTION="exit"
       return
@@ -107,10 +108,51 @@ select_action() {
     case "$MENU_CHOICE" in
       1) ACTION="install"; return ;;
       2) ACTION="upgrade"; return ;;
+      9) ACTION="uninstall"; return ;;
       0) log "已退出。"; ACTION="exit"; return ;;
-      *) warn "无效选项，请输入 1、2 或 0。" ;;
+      *) warn "无效选项，请输入 1、2、9 或 0。" ;;
     esac
   done
+}
+
+uninstall_server() {
+  echo
+  warn "此操作将停止并禁用服务，删除服务单元、${INSTALL_DIR}/tsubasa-tun 和 ${ETC_DIR}（包含连接密码）。"
+  warn "不会自动删除 UFW 规则；如需清理，请在卸载后手动检查防火墙规则。"
+  if ! read -r -p "确认卸载？请输入 yes：" UNINSTALL_CONFIRM; then
+    log "未收到确认，取消卸载。"
+    return 0
+  fi
+  [[ "$UNINSTALL_CONFIRM" == "yes" ]] || {
+    log "未确认卸载，未修改系统。"
+    return 0
+  }
+
+  command -v systemctl >/dev/null 2>&1 || die "缺少 systemctl，无法安全停止和移除服务。"
+  local unit_load_state=""
+  unit_load_state="$(systemctl show --property=LoadState --value "$SERVICE_NAME")" ||
+    die "无法查询 systemd 服务状态；未删除任何服务文件或配置。"
+  [[ "$unit_load_state" != "error" ]] ||
+    die "systemd 无法加载 ${SERVICE_NAME}；未删除任何服务文件或配置。"
+
+  if [[ -e "$UNIT_FILE" || -L "$UNIT_FILE" ]]; then
+    systemctl stop "$SERVICE_NAME" || die "无法停止 ${SERVICE_NAME}；未删除服务文件或配置。"
+    systemctl disable "$SERVICE_NAME" || die "无法禁用 ${SERVICE_NAME}；未删除服务文件或配置。"
+  else
+    if systemctl is-active --quiet "$SERVICE_NAME"; then
+      systemctl stop "$SERVICE_NAME" || die "无法停止 ${SERVICE_NAME}；未删除二进制或配置。"
+    fi
+    if systemctl is-enabled --quiet "$SERVICE_NAME"; then
+      systemctl disable "$SERVICE_NAME" || die "无法禁用 ${SERVICE_NAME}；未删除二进制或配置。"
+    fi
+  fi
+
+  rm -f -- "$UNIT_FILE" "${INSTALL_DIR}/tsubasa-tun"
+  systemctl daemon-reload || die "已停止服务，但 systemd daemon-reload 失败；配置目录尚未删除。"
+  rm -rf -- "$ETC_DIR"
+
+  log "卸载完成：服务、服务单元、服务端二进制和 ${ETC_DIR} 配置已移除。"
+  warn "UFW 规则未改动；请按需手动删除此前放行的 UDP 端口规则。"
 }
 
 read_binary_version() {
@@ -440,11 +482,16 @@ main() {
   select_action
   [[ "$ACTION" != "exit" ]] || return 0
 
+  validate_environment
+  if [[ "$ACTION" == "uninstall" ]]; then
+    uninstall_server
+    return 0
+  fi
+
   WORK_DIR="$(mktemp -d)"
   trap cleanup EXIT
   trap cleanup_on_error ERR
 
-  validate_environment
   case "$ACTION" in
     install) install_server ;;
     upgrade) upgrade_server ;;
