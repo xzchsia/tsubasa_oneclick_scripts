@@ -210,9 +210,8 @@ try {
         throw "yamabiko -init 未能生成配置文件。请检查客户端版本和连接链接。"
     }
 
-    # yamabiko 313.x writes a single "nodes = [...]" entry from -init, but SOCKS5
-    # (proxy) mode currently accepts only exits/server. Ask yamabiko to parse the
-    # link into -fields JSON, then rewrite the connection part in exits form.
+    # -init writes the link as a nodes entry. Convert it to the single-server form
+    # used by SOCKS5 mode before validating and starting the client.
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $fieldsJson = ((& $exe.FullName -config $ConfigPath -fields 2>$null) -join "`n").Trim()
@@ -282,12 +281,29 @@ try {
         }
     }
 
-    # Set one top-level socks-listen entry and preserve the remaining generated config.
-    $socksLine = 'socks-listen = "127.0.0.1:' + $port + '"'
-    if ($content -match '(?m)^\s*socks-listen\s*=') {
+    # Select proxy mode explicitly; newer releases default to the TUN adapter.
+    $modeLine = 'mode = "proxy"'
+    if ($content -match '(?m)^[ \t]*mode[ \t]*=') {
         $content = [regex]::Replace(
             $content,
-            '(?m)^\s*socks-listen\s*=.*$',
+            '(?m)^[ \t]*mode[ \t]*=.*$',
+            [System.Text.RegularExpressions.MatchEvaluator]{
+                param($match)
+                return $modeLine
+            },
+            1
+        )
+    }
+    else {
+        $content = $modeLine + $nl + $content
+    }
+
+    # Set one top-level socks-listen entry and preserve the remaining generated config.
+    $socksLine = 'socks-listen = "127.0.0.1:' + $port + '"'
+    if ($content -match '(?m)^[ \t]*socks-listen[ \t]*=') {
+        $content = [regex]::Replace(
+            $content,
+            '(?m)^[ \t]*socks-listen[ \t]*=.*$',
             [System.Text.RegularExpressions.MatchEvaluator]{
                 param($match)
                 return $socksLine

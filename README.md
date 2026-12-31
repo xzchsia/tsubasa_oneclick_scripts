@@ -38,8 +38,8 @@ Ubuntu 服务端使用
 6. 检查服务：   
        `sudo systemctl status tsubasa-tun`   
        `sudo journalctl -u tsubasa-tun -f`   
-7. 以后升级时可运行脚本并在菜单中选择 `2`；也可直接运行
-       `sudo ./install-tsubasa-server.sh --upgrade`
+7. 以后升级时重新运行脚本并在菜单中选择 `2`。不支持 `--upgrade` 命令行参数。
+   安装时脚本会确认服务为 `active (running)` 且主进程 PID 非零；`active (dead)` 不会被视为启动成功。
    检查 GitHub 最新正式版后，仅在发现更高版本时询问确认。
    升级只替换服务端二进制并重启原本正在运行的服务；现有密码、监听端口和 systemd 配置会保留。   
 
@@ -76,8 +76,7 @@ Windows 客户端使用
   必须在控制台放行服务端 UDP 端口。
 - 不要开放公网 TCP 1080。SOCKS5 只应监听 Windows 本机 127.0.0.1。
 - 连接链接包含密码，不要贴到公开聊天、论坛或截图。
-- 不带参数运行服务端脚本会显示安装/更新/退出菜单；升级也可直接使用
-  `sudo ./install-tsubasa-server.sh --upgrade`，它不会覆盖现有密码和 systemd 配置。
+- 不带参数运行服务端脚本会显示安装/更新/退出菜单；升级请在菜单中选择 `2`，不会覆盖现有密码和 systemd 配置。
 - tsubasa 项目采用 PolyForm Noncommercial 1.0.0 许可；
   商业用途请先向作者确认授权。
 - 本脚本为便于部署的社区式自动化示例，首次运行请检查日志和防火墙规则。

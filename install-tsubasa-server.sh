@@ -139,12 +139,57 @@ validate_environment() {
   [[ "$(uname -m)" == "x86_64" ]] || die "此脚本目前只支持 x86_64。"
 }
 
+service_is_running() {
+  local properties=""
+  local property=""
+  local value=""
+  local active_state=""
+  local sub_state=""
+  local main_pid=""
+
+  properties="$(systemctl show -p ActiveState -p SubState -p MainPID "$SERVICE_NAME")" || return 1
+  while IFS='=' read -r property value; do
+    case "$property" in
+      ActiveState) active_state="$value" ;;
+      SubState) sub_state="$value" ;;
+      MainPID) main_pid="$value" ;;
+    esac
+  done <<< "$properties"
+
+  SERVICE_MAIN_PID="$main_pid"
+  [[ "$active_state" == "active" &&
+    "$sub_state" == "running" &&
+    "$main_pid" =~ ^[1-9][0-9]*$ ]]
+}
+
+wait_for_service() {
+  local attempt=0
+  while (( attempt < 15 )); do
+    if service_is_running; then
+      log "服务已进入运行状态（PID ${SERVICE_MAIN_PID}）。"
+      return 0
+    fi
+    sleep 1
+    ((attempt += 1))
+  done
+  return 1
+}
+
+show_service_diagnostics() {
+  systemctl show -p ActiveState -p SubState -p MainPID --no-pager "$SERVICE_NAME" || true
+  systemctl status "$SERVICE_NAME" --no-pager || true
+  journalctl -u "$SERVICE_NAME" -n 80 --no-pager || true
+}
+
 upgrade_server() {
   [[ -x "${INSTALL_DIR}/tsubasa-tun" ]] || die "没有找到已安装的 ${INSTALL_DIR}/tsubasa-tun。"
   [[ -f "$ENV_FILE" && -f "$UNIT_FILE" ]] || die "没有找到现有服务配置；请先运行安装模式。"
   for cmd in curl jq tar unzip dpkg systemctl install; do
     command -v "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd；请先安装该依赖后重试。"
   done
+  SERVICE_TYPE="$(systemctl show --property=Type --value "$SERVICE_NAME")"
+  [[ "$SERVICE_TYPE" == "simple" ]] ||
+    die "现有服务类型为 ${SERVICE_TYPE}，不是预期的 simple；请先选择安装/重新配置以修复 systemd 服务。"
 
   echo "=========================================="
   echo "       Tsubasa Ubuntu 服务端升级"
@@ -175,6 +220,8 @@ upgrade_server() {
 
   SERVICE_WAS_ACTIVE=0
   if systemctl is-active --quiet "$SERVICE_NAME"; then
+    service_is_running ||
+      die "systemd 将服务标记为 active，但主进程未处于 running 状态；请先选择安装/重新配置以修复服务。"
     SERVICE_WAS_ACTIVE=1
     systemctl stop "$SERVICE_NAME"
   fi
@@ -187,15 +234,16 @@ upgrade_server() {
   STAGED_BIN=""
 
   if [[ "$SERVICE_WAS_ACTIVE" -eq 1 ]]; then
-    if ! systemctl start "$SERVICE_NAME" || ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    if ! systemctl start "$SERVICE_NAME" || ! wait_for_service; then
       warn "新版本启动失败，正在恢复旧版二进制。"
       systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
       STAGED_BIN="${INSTALL_DIR}/.tsubasa-tun.new.$$"
       install -m 0755 "$BACKUP_BIN" "$STAGED_BIN"
       mv -f "$STAGED_BIN" "$TARGET_BIN"
       STAGED_BIN=""
-      if ! systemctl start "$SERVICE_NAME"; then
-        warn "旧版二进制已恢复，但服务未能启动；请检查 systemctl status ${SERVICE_NAME}。"
+      if ! systemctl start "$SERVICE_NAME" || ! wait_for_service; then
+        warn "旧版二进制已恢复，但服务未进入运行状态；请检查 systemctl status ${SERVICE_NAME}。"
+        show_service_diagnostics
       fi
       die "升级失败，已尝试回滚到 ${CURRENT_VERSION}。"
     fi
@@ -262,7 +310,12 @@ install_dependencies() {
 
 install_server_binary() {
   fetch_latest_binary
-  install -m 0755 "$BIN" "${INSTALL_DIR}/tsubasa-tun"
+  STAGED_BIN="${INSTALL_DIR}/.tsubasa-tun.new.$$"
+  install -m 0755 "$BIN" "$STAGED_BIN"
+  "$STAGED_BIN" -version >/dev/null 2>&1 ||
+    die "下载的 tsubasa-tun 无法运行；现有服务端二进制未替换。"
+  mv -f "$STAGED_BIN" "${INSTALL_DIR}/tsubasa-tun"
+  STAGED_BIN=""
 }
 
 write_server_configuration() {
@@ -288,12 +341,17 @@ ExecStart=${INSTALL_DIR}/tsubasa-tun -mode server -tun-addr ${TUN_ADDR} -gateway
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1048576
+RemainAfterExit=no
 
 [Install]
 WantedBy=multi-user.target
 EOF
+  chmod 0644 "$UNIT_FILE"
 
   systemctl daemon-reload
+  SERVICE_TYPE="$(systemctl show --property=Type --value "$SERVICE_NAME")"
+  [[ "$SERVICE_TYPE" == "simple" ]] ||
+    die "systemd 未加载预期的 simple 服务配置（当前类型：${SERVICE_TYPE}）。"
   systemctl enable "$SERVICE_NAME"
 }
 
@@ -310,11 +368,9 @@ configure_firewall() {
 start_server() {
   log "启动服务"
   systemctl restart "$SERVICE_NAME"
-  sleep 2
-  if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-    systemctl status "$SERVICE_NAME" --no-pager || true
-    journalctl -u "$SERVICE_NAME" -n 80 --no-pager || true
-    die "服务启动失败，请根据上方日志排查。"
+  if ! wait_for_service; then
+    show_service_diagnostics
+    die "服务未进入运行状态（要求 ActiveState=active、SubState=running 且 MainPID 非零），请根据上方日志排查。"
   fi
 }
 
@@ -329,6 +385,11 @@ show_connection_details() {
   set -e
 
   LINK="$(printf '%s\n' "$LINK_OUTPUT" | grep -oE 'tsubasa://[^[:space:]]+' | tail -n 1 || true)"
+  if ! service_is_running; then
+    show_service_diagnostics
+    die "服务在生成连接链接后未保持运行。"
+  fi
+
   if [[ $LINK_RC -ne 0 || -z "$LINK" ]]; then
     warn "服务已启动，但未能从 -link 输出中自动提取连接链接。"
     echo "$LINK_OUTPUT"
@@ -339,7 +400,7 @@ show_connection_details() {
     echo "             安装完成"
     echo "=========================================="
     echo "版本：${TAG}"
-    echo "服务：$(systemctl is-active "$SERVICE_NAME")"
+    echo "服务：running（PID ${SERVICE_MAIN_PID}）"
     echo "UDP 端口：${PORT}"
     echo "公网 IP：${PUBLIC_IP}"
     echo
