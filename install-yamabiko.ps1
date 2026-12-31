@@ -6,9 +6,9 @@ All downloaded files and configuration are stored beside this script.
 #>
 
 param(
-    # 强制重新下载最新版客户端。不加此参数时，本地已有客户端就直接复用。
+    # 兼容直接调用：强制重新下载最新版客户端。
     [switch]$Force,
-    # 通过 gh-proxy.com 代理访问 GitHub。
+    # 兼容直接调用：通过 gh-proxy.com 代理访问 GitHub。
     [switch]$UseProxy
 )
 
@@ -29,7 +29,82 @@ $ConfigPath = Join-Path $InstallDir "yamabiko.toml"
 $ZipPath = Join-Path $InstallDir "yamabiko-release.zip"
 $ExtractDir = Join-Path $InstallDir "app"
 
+function Select-RunOptions {
+    if ($Force -or $UseProxy) {
+        return [pscustomobject]@{
+            Force = [bool]$Force
+            UseProxy = [bool]$UseProxy
+        }
+    }
+
+    while ($true) {
+        Write-Host "运行方式：" -ForegroundColor Cyan
+        Write-Host "  1) 直接运行（复用本地客户端，缺少时直连 GitHub 下载）"
+        Write-Host "  2) 选择代理 / 强制下载选项"
+        Write-Host "  0) 退出"
+        $runChoice = Read-Host "请选择 [1]"
+        if ([string]::IsNullOrWhiteSpace($runChoice)) {
+            $runChoice = "1"
+        }
+
+        switch ($runChoice.Trim()) {
+            "1" {
+                return [pscustomobject]@{
+                    Force = $false
+                    UseProxy = $false
+                }
+            }
+            "2" {
+                while ($true) {
+                    Write-Host ""
+                    Write-Host "可多选，输入编号并用逗号分隔（例如：1,2）：" -ForegroundColor Cyan
+                    Write-Host "  1) 通过 gh-proxy.com 代理 GitHub Release 查询和客户端下载"
+                    Write-Host "  2) 强制重新下载最新版客户端（不复用本地客户端）"
+                    Write-Host "  留空) 不启用额外选项"
+                    $optionInput = Read-Host "请选择"
+                    $selectedOptions = @()
+                    if (-not [string]::IsNullOrWhiteSpace($optionInput)) {
+                        $selectedOptions = @(
+                            $optionInput.Trim() -split '[,\s]+' |
+                                Where-Object { $_ -ne "" }
+                        )
+                    }
+
+                    $invalidOptions = @(
+                        $selectedOptions | Where-Object {
+                            @("1", "2") -notcontains $_
+                        }
+                    )
+                    if ($invalidOptions.Count -gt 0) {
+                        Write-Host "无效选项：$($invalidOptions -join ', ')。请输入 1、2 或它们的组合。" -ForegroundColor Yellow
+                        continue
+                    }
+
+                    return [pscustomobject]@{
+                        Force = ($selectedOptions -contains "2")
+                        UseProxy = ($selectedOptions -contains "1")
+                    }
+                }
+            }
+            "0" {
+                return $null
+            }
+            default {
+                Write-Host "无效选项，请输入 1、2 或 0。" -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
 try {
+    $runOptions = Select-RunOptions
+    if ($null -eq $runOptions) {
+        Write-Host "已退出。" -ForegroundColor Gray
+        exit 0
+    }
+    $Force = $runOptions.Force
+    $UseProxy = $runOptions.UseProxy
+
     Write-Host "==========================================" -ForegroundColor Cyan
     Write-Host "       Yamabiko Windows SOCKS5 安装向导"
     Write-Host "==========================================" -ForegroundColor Cyan
@@ -56,7 +131,7 @@ try {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
     # 优先复用本地已解压的客户端：GitHub 下载在部分网络下很慢，每次启动都重下
-    # 会明显拖慢速度。想强制拉取最新版时，运行脚本时加 -Force 参数。
+    # 会明显拖慢速度。想强制拉取最新版时，选择菜单中的强制下载选项。
     $exe = $null
     if (-not $Force -and (Test-Path $ExtractDir)) {
         $exe = Get-ChildItem -Path $ExtractDir -Filter "yamabiko.exe" -File -Recurse |
@@ -70,7 +145,7 @@ try {
         Write-Host "`n本地已有客户端，跳过下载。" -ForegroundColor Green
         Write-Host "客户端：$($exe.FullName)"
         Write-Host "版本：$versionLabel" -ForegroundColor Gray
-        Write-Host "提示：如需更新到最新版，请加 -Force 参数重新运行。" -ForegroundColor DarkGray
+        Write-Host "提示：如需更新到最新版，请重新运行并选择“强制重新下载”。" -ForegroundColor DarkGray
     }
     else {
         Write-Host "`n本地未找到客户端，正在查询 GitHub 最新正式版..." -ForegroundColor Yellow

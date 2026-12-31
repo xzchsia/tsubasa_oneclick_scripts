@@ -43,6 +43,8 @@ Ubuntu 服务端使用
    检查 GitHub 最新正式版后，仅在发现更高版本时询问确认。
    升级只替换服务端二进制并重启原本正在运行的服务；现有密码、监听端口和 systemd 配置会保留。   
 
+![tsubasa-ubuntu](./screenshot/tsubasa-ubuntu.png)
+
 Windows 客户端使用
 -----------------
 1. 将 `install-yamabiko.ps1` 放到你希望安装的文件夹中。   
@@ -51,15 +53,19 @@ Windows 客户端使用
        `Set-ExecutionPolicy -Scope Process Bypass`    
 4. 执行：   
        `.\install-yamabiko.ps1`    
-   如果当前网络无法直接访问 GitHub，可加 `-UseProxy` 通过 gh-proxy.com 获取 Release 信息和客户端：   
-       `.\install-yamabiko.ps1 -UseProxy`     
-   需要强制重新下载最新版时可同时使用 `-Force`： 
-       `.\install-yamabiko.ps1 -Force -UseProxy`    
+   菜单中按 Enter 或选择 `1` 直接运行；选择 `2` 后可输入 `1,2` 多选：
+   `1` 通过 gh-proxy.com 访问 GitHub，`2` 强制重新下载最新版客户端。
+   两项都不选时使用默认设置（复用本地客户端，缺少时直连 GitHub 下载）。
+   旧的命令行调用仍兼容，例如 `.\install-yamabiko.ps1 -Force -UseProxy`。
 5. 粘贴服务端输出的完整 tsubasa:// 链接，按提示确认本地端口。   
 6. 脚本启动后，保持窗口运行。SOCKS5 地址为：   
        `127.0.0.1:1080`    
 7. 测试（另开 PowerShell）：   
        `curl.exe --proxy socks5h://127.0.0.1:1080 https://api.ipify.org`      
+
+
+![yamabiko-windows](./screenshot/yamabiko-windows.png)  
+
 
 重要说明
 --------
@@ -83,6 +89,4 @@ Windows 脚本兼容性说明：
 - 在该目录打开 PowerShell 后执行：   
   `Set-ExecutionPolicy -Scope Process Bypass`      
   `.\install-yamabiko.ps1`    
-
-  # GitHub 访问受限时使用代理    
-  `.\install-yamabiko.ps1 -UseProxy`   
+  默认菜单选项 `1` 直接运行；选择 `2` 后可多选代理访问 GitHub 和强制下载最新版客户端。
