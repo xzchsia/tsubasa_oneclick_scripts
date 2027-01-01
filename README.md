@@ -5,6 +5,13 @@ tsubasa_oneclick_scripts
 Tsubasa + Yamabiko 一键安装脚本
 ================================
 
+服务器端:    
+[tsubasa:https://github.com/AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)  
+
+客户端：  
+[yamabiko:https://github.com/AFK-in-RL/yamabiko](https://github.com/AFK-in-RL/yamabiko)   
+
+
 适用环境
 --------
 服务端：Oracle Cloud Ubuntu 24.04，x86_64，具有公网 IPv4。   
