@@ -5,11 +5,11 @@ tsubasa_oneclick_scripts
 Tsubasa + Yamabiko 一键安装脚本
 ================================
 
-服务器端:    
-[tsubasa:https://github.com/AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)  
+服务器端tsubasa:    
+[https://github.com/AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)  
 
-客户端：  
-[yamabiko:https://github.com/AFK-in-RL/yamabiko](https://github.com/AFK-in-RL/yamabiko)   
+客户端yamabiko：  
+[https://github.com/AFK-in-RL/yamabiko](https://github.com/AFK-in-RL/yamabiko)   
 
 
 适用环境
