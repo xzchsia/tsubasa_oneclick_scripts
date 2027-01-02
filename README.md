@@ -30,7 +30,15 @@ Tsubasa + Yamabiko 一键安装脚本
 
 Ubuntu 服务端使用
 -----------------
-1. 将 `install-tsubasa-server.sh` 上传到 Ubuntu。   
+1. 在 Ubuntu 上运行以下任一命令下载服务端安装脚本：
+   ```bash
+   curl -fL -o install-tsubasa-server.sh https://raw.githubusercontent.com/xzchsia/tsubasa_oneclick_scripts/main/install-tsubasa-server.sh
+   ```
+   或
+   ```bash
+   wget -O install-tsubasa-server.sh https://raw.githubusercontent.com/xzchsia/tsubasa_oneclick_scripts/main/install-tsubasa-server.sh
+   ```
+   也可以将 `install-tsubasa-server.sh` 上传到 Ubuntu。
 2. 执行：   
        `chmod +x install-tsubasa-server.sh`  
        `sudo ./install-tsubasa-server.sh` 
