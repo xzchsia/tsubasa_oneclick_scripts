@@ -50,7 +50,7 @@ Ubuntu 服务端使用
        `Source CIDR: 0.0.0.0/0`   
        `Protocol: UDP`   
        `Destination port: 15300`（或你安装时选定的端口）   
-   如果自定义端口，按实际端口放行。   
+   如果自定义端口，按实际端口放行。新版 tsubasa 会在服务运行期间自动管理 Ubuntu 本机防火墙规则；云端 NSG / Security List 仍需手动配置。
 6. 检查服务：   
        `sudo systemctl status tsubasa-tun`   
        `sudo journalctl -u tsubasa-tun -f`   
@@ -59,7 +59,7 @@ Ubuntu 服务端使用
    检查 GitHub 最新正式版后，仅在发现更高版本时询问确认。
    升级只替换服务端二进制并重启原本正在运行的服务；现有密码、监听端口和 systemd 配置会保留。   
 8. 如果没有保存客户端连接链接，重新运行脚本并选择 `7` 可重新生成显示。旧安装若尚未保存服务器地址，会提示输入一次。
-9. 卸载时选择 `9` 并输入 `yes` 确认。此操作会停止并禁用服务，删除服务单元、二进制及 `/etc/tsubasa` 配置（含密码）；UFW 规则不会自动删除。
+9. 卸载时选择 `9` 并输入 `yes` 确认。此操作会停止并禁用服务，删除服务单元、二进制及 `/etc/tsubasa` 配置（含密码）；新版 tsubasa 的运行时防火墙规则会随服务停止清理。旧版脚本曾添加的持久 UFW 放行规则不会自动删除，请手动检查。
 
 ![tsubasa-ubuntu](./screenshot/tsubasa-ubuntu.png)
 

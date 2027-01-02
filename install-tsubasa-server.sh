@@ -94,7 +94,7 @@ parse_arguments() {
 uninstall_server() {
   echo
   warn "此操作将停止并禁用服务，删除服务单元、${INSTALL_DIR}/tsubasa-tun 和 ${ETC_DIR}（包含连接密码）。"
-  warn "不会自动删除 UFW 规则；如需清理，请在卸载后手动检查防火墙规则。"
+  warn "新版脚本不再添加持久 UFW 规则；旧版脚本添加的持久放行规则不会自动删除，请卸载后手动检查。"
   if ! read -r -p "确认卸载？请输入 yes：" UNINSTALL_CONFIRM; then
     log "未收到确认，取消卸载。"
     return 0
@@ -128,7 +128,7 @@ uninstall_server() {
   rm -rf -- "$ETC_DIR"
 
   log "卸载完成：服务、服务单元、服务端二进制和 ${ETC_DIR} 配置已移除。"
-  warn "UFW 规则未改动；请按需手动删除此前放行的 UDP 端口规则。"
+  warn "新版 tsubasa 会在服务运行期间管理本机防火墙；旧版脚本添加的持久 UFW 规则不会自动删除。"
 }
 
 read_binary_version() {
@@ -416,16 +416,6 @@ EOF
   systemctl enable "$SERVICE_NAME"
 }
 
-configure_firewall() {
-  log "配置 Ubuntu UFW（如果已启用）"
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${PORT}/udp"
-    log "已在 UFW 中放行 UDP ${PORT}"
-  else
-    log "UFW 未启用；未修改本机防火墙。"
-  fi
-}
-
 start_server() {
   log "启动服务"
   systemctl restart "$SERVICE_NAME"
@@ -547,7 +537,6 @@ install_server() {
   install_dependencies
   install_server_binary
   write_server_configuration
-  configure_firewall
   start_server
   show_connection_details
 }
